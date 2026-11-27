@@ -78,6 +78,17 @@ CEILING_COVER = float(os.environ.get("CEILING_COVER", "38"))
 FOG_RH = float(os.environ.get("FOG_RH", "97"))
 FOG_DEWPOINT_DEP = float(os.environ.get("FOG_DEWPOINT_DEP", "0.3"))
 
+# How far total cloud may sit below its biggest layer before we call it broken
+# rather than rounded. Measured over the week to 27.11.2026: gfs/icon/ifs/ukmo
+# median gap 1 point, max 9 — integer rounding. MEPS median 16, max 100, in 44%
+# of rows. 10 separates the two cleanly.
+CC_TOTAL_TOL = float(os.environ.get("CC_TOTAL_TOL", "10"))
+
+# Per-model count of impossible cc_total values repaired on the way in, logged
+# at the end of a scrape. If one model starts dominating this, its upstream
+# feed has changed and is worth a look rather than a silent correction.
+_CC_FIXED: dict = {}
+
 
 # --- model cycle estimation -------------------------------------------------
 # Open-Meteo does not tell us which model run a value came from, so we used to
@@ -208,10 +219,15 @@ def fetch(points: list[dict], hourly_vars: dict | None = None) -> list[tuple]:
                         ctop_levels[lv] = arr
             for i, valid in enumerate(times):
                 t2m = td2m = cc_low = cc_mid = cc_high = rh = None
+                cc_total = None
+                cc_total_i = None
                 for param, arr in series.items():
                     v = arr[i] if i < len(arr) else None
                     if v is None:
                         continue
+                    if param == "cc_total":
+                        cc_total = float(v)
+                        cc_total_i = len(rows)
                     rows.append(
                         (our_model, run_time, valid, point["point_id"], param, float(v))
                     )
@@ -227,6 +243,32 @@ def fetch(points: list[dict], hourly_vars: dict | None = None) -> list[tuple]:
                         cc_high = float(v)
                     elif param == "rh":
                         rh = float(v)
+                # Total cloud cannot be less than the biggest single layer.
+                # Open-Meteo's metno (MEPS) feed says otherwise, and not
+                # marginally: in the week to 27.11.2026 it broke the rule in 44%
+                # of its rows, by a median of 16 points and up to 100. The other
+                # four models break it too, but by a median of ONE point — that
+                # is integer rounding, not a defect, which is why the repair
+                # needs a tolerance instead of firing on any inconsistency.
+                #
+                # The map is shielded because it rebuilds total from the layers,
+                # but the stored field feeds skill scoring, so MEPS was being
+                # marked down for cloud it had actually forecast.
+                #
+                # Rebuild it the way the map does — random overlap of the three
+                # layers — rather than clamping to the largest, which would
+                # under-report a sky with cloud at several levels.
+                if cc_total_i is not None:
+                    layers = [c for c in (cc_low, cc_mid, cc_high) if c is not None]
+                    if (layers and cc_total is not None
+                            and cc_total < max(layers) - CC_TOTAL_TOL):
+                        prod = 1.0
+                        for c in layers:
+                            prod *= 1.0 - min(100.0, max(0.0, c)) / 100.0
+                        fixed = (1.0 - prod) * 100.0
+                        r = rows[cc_total_i]
+                        rows[cc_total_i] = r[:5] + (fixed,)
+                        _CC_FIXED[our_model] = _CC_FIXED.get(our_model, 0) + 1
                 have_ceiling = False
                 if t2m is not None and td2m is not None:
                     lcl = lcl_height(t2m, td2m)
@@ -322,4 +364,9 @@ def fetch(points: list[dict], hourly_vars: dict | None = None) -> list[tuple]:
         raise last_err
     log.info("openmeteo: %d forecast rows (%d/%d points, %d models)",
              len(rows), got, len(points), len(config.OPENMETEO_MODELS))
+    if _CC_FIXED:
+        log.warning("openmeteo: repaired impossible cc_total (< largest layer) "
+                    "in %s", ", ".join(f"{m}:{n}" for m, n
+                                       in sorted(_CC_FIXED.items())))
+        _CC_FIXED.clear()
     return rows
