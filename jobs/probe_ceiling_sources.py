@@ -55,9 +55,10 @@ try:
             continue
         if la == 0 and lo == 0:
             continue
-        # ISD writes the WMO id zero-padded to six ("026422"); OGIMET
-        # reports five ("26422"). Key on the last five so they meet.
-        meta[usaf[-5:]] = (r.get("STATION NAME", "").strip(), ctry, la, lo)
+        # ISD's USAF id for a WMO station is the five-digit WMO number
+        # with a trailing zero: 26422 -> "264220". Key on the first
+        # five, which is what OGIMET reports.
+        meta[usaf[:5]] = (r.get("STATION NAME", "").strip(), ctry, la, lo)
     print(f"ISD history: {len(meta)} LV/EE/LT stations with coordinates")
 except Exception as e:
     print(f"isd-history failed: {type(e).__name__}: {e}")
@@ -80,7 +81,12 @@ for line in get(url).decode("utf-8", "replace").splitlines():
         rep.setdefault(sid, []).append((f"{p[3]}/{p[4]}:00", h))
 
 print(f"\nSYNOP: {len(rep)} block-26 stations with a cloud-base digit "
-      f"in the last 12 h\n")
+      f"in the last 12 h")
+# Print both key spaces. This join has now been wrong twice by
+# guessing the id format; let it say what it actually has.
+print(f"  sample SYNOP ids: {sorted(rep)[:6]}")
+print(f"  sample ISD keys : {sorted(meta)[:6]}")
+print(f"  overlap         : {len(set(rep) & set(meta))}\n")
 near = []
 for sid, vals in rep.items():
     if sid in meta:
