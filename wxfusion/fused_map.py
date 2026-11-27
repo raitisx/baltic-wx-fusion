@@ -56,6 +56,17 @@ def lead_bin(h: int) -> str:
 
 
 # --- inputs -----------------------------------------------------------------
+# Which measured skill a parameter is weighted by. The cloud LAYERS ride on
+# total cloud: stations report cloud as oktas of total sky and nothing reports
+# low cloud alone, so cc_low has no pairs, no skill row and no weight, and this
+# lookup fell through to 1.0 — a flat average across models. On 27.11.2026 that
+# let GFS at 5% low cloud count equally with ICON at 77%. Total-cloud skill is
+# the nearest thing actually verified here and separates the models by a factor
+# of three. A proxy, not a measurement.
+W_ALIAS = {"cb_lcl": "cb", "cc_low": "cc_total", "cc_mid": "cc_total",
+           "cc_high": "cc_total"}
+
+
 def load_weights(conn) -> dict:
     """{(model, parameter, lead_bin): weight} — the meteogram's skill weights."""
     w = {}
@@ -138,7 +149,7 @@ def fuse(rows, weights):
     def w_for(model, param, valid, pid):
         run = runat.get((model, valid, pid), valid)
         lead = max(0, round((valid - run).total_seconds() / 3600))
-        return weights.get((model, param, lead_bin(lead)), 1.0)
+        return weights.get((model, W_ALIAS.get(param, param), lead_bin(lead)), 1.0)
 
     valids = sorted({v for p in idx.values() for v in p})
     out: dict = {}
@@ -181,6 +192,18 @@ def fuse(rows, weights):
                 if m in cbper:
                     wceil += wt
                     withc.append((cbper[m], wt))
+            # The consensus ceiling stays a consensus: null when the models do
+            # not agree. But the lowest ceiling ANY model sees is carried out
+            # alongside it, because a null here is indistinguishable from a
+            # clear sky downstream and that is not what it means.
+            #
+            # 27.11.2026 at Limbaži: ICON held a 163-213 m deck in every run
+            # from 52 h out while GFS and IFS had 0-8% low cloud. ICON's cb
+            # weight is ~0.17, the vote failed, and the page showed no ceiling
+            # at all until the night before.
+            row["cb_agree"] = (wceil / wtot) if wtot else None
+            row["cb_min"] = min((c for c, _ in withc), default=None)
+            row["cb_n"] = len(withc)
             if wtot and wceil / wtot >= 0.5 and withc:
                 row["cb"] = sum(c * w for c, w in withc) / sum(w for _, w in withc)
             else:

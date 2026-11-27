@@ -486,6 +486,19 @@ function wstd(vals, mean){
   if(xs.length<2 || mean==null) return null;
   return Math.sqrt(xs.reduce((a,v)=>a+(v-mean)**2,0)/xs.length);
 }
+// Which measured skill a parameter is weighted by. Most map to themselves.
+// cb_lcl rides on cb. The cloud LAYERS ride on total cloud, because stations
+// report cloud in oktas of total sky and nothing reports low cloud alone — so
+// cc_low has no pairs, no skill row, and no weight, and the lookup fell through
+// to 1.0: a flat average. That is how GFS at 5% low cloud counted equally with
+// ICON at 77% on 27.11.2026, dragging the blend to 30% — under the 38% a
+// ceiling needs. Total-cloud skill is the nearest thing we actually verify, and
+// it separates these models by a factor of three, so it is a far better prior
+// than treating them as equals. It is a proxy, not a measurement: a model can
+// be good at total cloud and poor at which deck it sits in.
+const W_ALIAS = {cb_lcl:"cb", cc_low:"cc_total", cc_mid:"cc_total",
+                 cc_high:"cc_total"};
+const wParam = p => W_ALIAS[p] ?? p;
 function leadBin(h){ return h<6?"0-6":h<12?"6-12":h<24?"12-24":h<48?"24-48":h<72?"48-72":"72+"; }
 
 let POINTS=[], WEIGHTS=[], FC=[], OBS=[], FUSED=[], usedSkillWeights=false;
@@ -796,7 +809,7 @@ function fuse(){
         if(per[m]==null) return 0;
         const rt = runAt[`${m}|${ts}`] || ts;
         const lead = Math.max(0, Math.round((ts - rt)/3600e3));
-        return wIdx[`${m}|${p==="cb_lcl"?"cb":p}|${leadBin(lead)}`] ?? 1;
+        return wIdx[`${m}|${wParam(p)}|${leadBin(lead)}`] ?? 1;
       });
       const mean = wmean(vals, ws);
       row[p] = mean;
@@ -850,10 +863,28 @@ function fuse(){
     const wTot = cAll.reduce((a,x)=>a+x.w, 0);
     const wCeil = cAll.filter(x=>x.ceil!=null).reduce((a,x)=>a+x.w, 0);
     row.cb_agree = wTot ? wCeil/wTot : null;
+    // The minority ceiling, kept whatever the vote decides.
+    //
+    // 27.11.2026, Limbaži: ICON had a 163-213 m deck in every run from 52 h
+    // out, GFS and IFS had 0-8% low cloud until the morning before. ICON's cb
+    // weight is ~0.17, so the vote failed, cb was set to null — and a null cb
+    // draws and reads exactly like five models agreeing on a clear sky. The
+    // deck was real and the day was lost to it.
+    //
+    // A majority vote is right for a central estimate and wrong for go/no-go:
+    // the model nobody agrees with is precisely the one worth seeing when it
+    // puts cloud below your limit. So the consensus number stays honest — cb
+    // is still null when the models do not agree — and the lowest ceiling any
+    // model sees is carried alongside it, for the warning path to pick up.
+    const withC = cAll.filter(x=>x.ceil!=null);
+    row.cb_n = cAll.length;
+    row.cb_n_ceil = withC.length;
+    row.cb_min = withC.length ? Math.min(...withC.map(x=>x.ceil)) : null;
+    row.cb_min_m = withC.length
+      ? withC.reduce((a,x)=>x.ceil<a.ceil?x:a).m : null;
     if(!wTot || wCeil/wTot < 0.5){
       row.cb = null; row.cb_sd = null;
     }else{
-      const withC = cAll.filter(x=>x.ceil!=null);
       row.cb = wmean(withC.map(x=>x.ceil), withC.map(x=>x.w));
       row.cb_sd = wstd(withC.map(x=>x.ceil), row.cb);
     }
@@ -1165,15 +1196,19 @@ function dayVerdicts(cbLim, wgLim){
     if(withData.length<6) return "unknown";
     let bad=0, iffy=0;
     for(const r of withData){
-      // No ceiling means no cloud below ~1 km — that is flyable, not unknown.
+      // No CONSENSUS ceiling is not the same as no cloud. Where the models
+      // agree on a ceiling below the limit the day is bad; where only a
+      // minority sees one it is marginal, not clear. Letting that case read
+      // "ok" is what lost 27.11.2026 — see the vote in rowsFor().
       const cbBad = r.cb!=null && r.cb < cbLim;
+      const cbIffy = r.cb==null && r.cb_min!=null && r.cb_min < cbLim;
       // Gusts at the selected altitude, not at 10 m: the limit is about what
       // the machine meets, and raising the altitude raises the wind.
       const wgz = r.wgz ?? r.wg10m;
       const wgBad = wgz!=null && wgz > wgLim;
       const prBad = (r.prcp_1h??0) >= 0.2 || (r.prcp_prob??0) >= 0.6;
       if(cbBad||wgBad||prBad) bad++;
-      else if((r.prcp_prob??0)>=0.3 || (wgz??0)>wgLim-2) iffy++;
+      else if(cbIffy || (r.prcp_prob??0)>=0.3 || (wgz??0)>wgLim-2) iffy++;
     }
     const f = bad/withData.length, g=(bad+iffy)/withData.length;
     return f>0.35?"nofly": g>0.25?"marginal":"ok";
@@ -1265,6 +1300,11 @@ function lidarWhy(r, cbLim, wgLim, ll){
   }
   if(r.cb!=null && r.cb<cbLim)
     why.push(`ceiling ${Math.round(r.cb)} m · limit ${cbLim}`);
+  // Outvoted, but below the limit: say so instead of saying nothing. Only
+  // when there is no consensus ceiling — otherwise the line above covers it.
+  else if(r.cb==null && r.cb_min!=null && r.cb_min<cbLim)
+    why.push(`ceiling ${Math.round(r.cb_min)} m in ${r.cb_min_m.toUpperCase()}`
+             + ` · only ${r.cb_n_ceil} of ${r.cb_n} models · limit ${cbLim}`);
   const wgz = r.wgz ?? r.wg10m;
   if(wgz!=null && wgz>wgLim)
     why.push(`gusts ${wgz.toFixed(1)} m/s · limit ${wgLim}`);
@@ -1955,6 +1995,19 @@ function render(){
       if(!tr.length) continue;
       svgEl("path",{d:edge(tr,1),fill:"none",stroke:css("--cloud"),"stroke-width":2.2,"stroke-linejoin":"round"},svg);
       svgEl("path",{d:edge(tr,2),fill:"none",stroke:"#6f4bd0","stroke-width":2,"stroke-linejoin":"round","stroke-linecap":"round"},svg);
+    }
+    // The outvoted ceiling. Where the models do not reach the 50% the vote
+    // wants, cb is null and nothing above draws — the hour reads as clear. If
+    // a minority still puts cloud under the limit, mark it: a short amber
+    // dash at that height, per hour. It is deliberately not a continuous
+    // trace, because it is not a consensus and should not look like one.
+    const cbLimM=cbLimit();
+    for(const r of ROWS){
+      if(r.cb!=null || r.cb_min==null || r.cb_min>=cbLimM) continue;
+      const x=xPos(r.ts), w=xPos(r.ts+3600e3)-x;
+      svgEl("line",{x1:x+1,x2:x+w-1,y1:y(r.cb_min),y2:y(r.cb_min),
+        stroke:css("--threshold"),"stroke-width":2,"stroke-dasharray":"2 2",
+        "stroke-opacity":.85},svg);
     }
     for(const o of (obsIdx.cb_ceiling||[])) if(vis(o.ts))
       svgEl("circle",{cx:xPos(o.ts),cy:ceilY(o.v),r:2.6,fill:css("--threshold"),stroke:"#fffdf4","stroke-width":1},svg);
@@ -3142,7 +3195,7 @@ async function initMapsViewer(){
     if(i>=0 && (i!==MV.idx || MV.q)) mapShow(i, 0);
   };
   const diag=[
-    "page v152",
+    "page v153",
     "points: "+POINTS.length,
     "fused: "+(MV.loaded.fused?`${MV.loaded.fused.hours.length}h (run ${MV.loaded.fused.run})`:"—"),
     "meps: "+(MV.loaded.meps?`${MV.loaded.meps.hours.length}h (run ${MV.loaded.meps.run})`:"—"),

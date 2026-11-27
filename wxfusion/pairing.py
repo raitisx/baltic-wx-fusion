@@ -63,7 +63,22 @@ fcst as (
       ('t2m', f.t2m), ('td2m', f.td2m), ('rh', f.rh),
       ('ws10m', f.ws10m), ('wg10m', f.wg10m), ('wdir', f.wdir),
       ('prcp_1h', f.prcp_1h), ('pres_msl', f.pres_msl),
-      ('cc_total', f.cc_total), ('cb', f.cb)
+      -- Total cloud below the biggest single layer is impossible. Every model
+      -- does it by a point or two (integer percentages, rounding); MEPS does it
+      -- by a median of 16 and up to 100, in 44% of its rows, which is a broken
+      -- feed rather than rounding. Grading MEPS on that marked it down for
+      -- cloud it had actually forecast, so rebuild total from the layers the
+      -- way the map does -- but only past a tolerance, so rounding is left
+      -- alone and only the real defect is touched.
+      ('cc_total', case
+           when f.cc_total is not null
+            and f.cc_total < greatest(coalesce(f.cc_low,0),
+                                      coalesce(f.cc_mid,0),
+                                      coalesce(f.cc_high,0)) - 10
+           then (1 - (1-coalesce(f.cc_low,0)/100.0)
+                   * (1-coalesce(f.cc_mid,0)/100.0)
+                   * (1-coalesce(f.cc_high,0)/100.0)) * 100.0
+           else f.cc_total end), ('cb', f.cb)
     ) as u(parameter, value)
   where f.valid_time >= now() - interval '%(days)s days'
     and f.valid_time <= now()
