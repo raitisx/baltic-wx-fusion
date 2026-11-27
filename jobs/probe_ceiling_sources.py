@@ -1,105 +1,94 @@
-"""Where can we get an observed cloud base near Limbaži?
+"""Which stations near Limbaži actually observe a cloud base?
 
-The 20 METAR stations already ingested do report a real ceiling, but the
-nearest is Riga at 80 km and the next Pärnu at 102 km — both coastal, while
-Limbaži and Madona sit inland over forest and lake country where winter
-stratus behaves differently. Today's miss was exactly that regime.
+Round one: no METAR exists closer than Riga (80 km) except EVGA Lielvarde
+at 82 km, which is not ingested; and SYNOP is dense — 93 of 140 block-26
+stations carried a cloud-base digit in six hours, 71 of them below 1000 m,
+many at h=4 (300-600 m), today's actual conditions.
 
-Two candidate sources, asked rather than assumed:
-
-  A. More METAR. List every ASOS/METAR station IEM holds for LV/EE/LT with
-     its distance to Limbaži, and mark the ones already ingested, so any
-     closer station we are simply not asking for shows up.
-
-  B. SYNOP. Land synoptic reports carry cloud base height as the `h` digit
-     of the iRixhVV group — a coarse band, but observed, and reported by
-     the INLAND stations that have no METAR at all. Latvia, Estonia and
-     Lithuania are WMO block 26. Fetch the last few hours from OGIMET and
-     count which stations actually fill `h` in.
+Round two turns that into something actionable: map the WMO numbers to
+coordinates (NOAA's ISD history file) so the stations can be ranked by
+distance from Limbaži, and show what each reported today.
 
 `h` bands (WMO code table 1600), metres above ground:
   0 <50   1 50-100   2 100-200   3 200-300   4 300-600
   5 600-1000   6 1000-1500   7 1500-2000   8 2000-2500   9 >=2500 or none
 """
+import csv
 import datetime as dt
-import json
+import io
 import math
 import re
-import sys
 import urllib.request
 
 LAT, LON = 57.5136, 24.7186
-H_BAND = {"0": "<50 m", "1": "50-100 m", "2": "100-200 m", "3": "200-300 m",
-          "4": "300-600 m", "5": "600-1000 m", "6": "1000-1500 m",
-          "7": "1500-2000 m", "8": "2000-2500 m", "9": ">=2500 m / none"}
-HAVE = {"EVRA", "EEPU", "EETU", "EEKE", "EVVA", "EYSA", "EEKA", "EETN",
-        "ULOO", "EVLA", "EYPA", "EYKA", "EYVI", "UMKK", "ULLI", "UMII",
-        "UMMG", "UMMS", "UMIO", "UMOO"}
+MADONA = (56.8500, 26.2167)
+H_BAND = {"0": "<50", "1": "50-100", "2": "100-200", "3": "200-300",
+          "4": "300-600", "5": "600-1000", "6": "1000-1500",
+          "7": "1500-2000", "8": "2000-2500", "9": ">=2500/none"}
 
 
-def get(url, timeout=120):
+def get(url, timeout=180):
     req = urllib.request.Request(url, headers={"User-Agent": "baltic-wx-fusion"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read().decode("utf-8", "replace")
+        return r.read()
 
 
-def km(la, lo):
+def km(la, lo, a=LAT, o=LON):
     p = math.pi / 180
-    a = (math.sin((la - LAT) * p / 2) ** 2
-         + math.cos(LAT * p) * math.cos(la * p) * math.sin((lo - LON) * p / 2) ** 2)
-    return 2 * 6371 * math.asin(min(1, math.sqrt(a)))
+    x = (math.sin((la - a) * p / 2) ** 2
+         + math.cos(a * p) * math.cos(la * p) * math.sin((lo - o) * p / 2) ** 2)
+    return 2 * 6371 * math.asin(min(1, math.sqrt(x)))
 
 
-print("=== A. METAR stations IEM holds for LV / EE / LT ===")
-rows = []
-for net in ("LV__ASOS", "EE__ASOS", "LT__ASOS"):
-    try:
-        g = json.loads(get(f"https://mesonet.agron.iastate.edu/geojson/network/{net}.geojson"))
-    except Exception as e:
-        print(f"  {net}: {type(e).__name__}: {e}")
-        continue
-    for f in g.get("features", []):
-        lo, la = f["geometry"]["coordinates"][:2]
-        rows.append((km(la, lo), f["id"], f["properties"].get("sname", ""), net[:2]))
-for d, sid, name, cc in sorted(rows)[:18]:
-    print(f"  {d:6.0f} km  {sid:6s} {cc}  {name[:34]:34s}"
-          f"{'  [already ingested]' if sid in HAVE else '  <- NOT ingested'}")
+# WMO id -> (name, country, lat, lon) from NOAA's ISD history.
+meta = {}
+try:
+    txt = get("https://www.ncei.noaa.gov/pub/data/noaa/isd-history.csv").decode(
+        "utf-8", "replace")
+    for r in csv.DictReader(io.StringIO(txt)):
+        usaf, ctry = r.get("USAF", ""), r.get("CTRY", "")
+        if ctry not in ("LG", "EN", "LH") or not usaf.isdigit():
+            continue
+        try:
+            la, lo = float(r["LAT"]), float(r["LON"])
+        except (ValueError, KeyError):
+            continue
+        if la == 0 and lo == 0:
+            continue
+        meta[usaf] = (r.get("STATION NAME", "").strip(), ctry, la, lo)
+    print(f"ISD history: {len(meta)} LV/EE/LT stations with coordinates")
+except Exception as e:
+    print(f"isd-history failed: {type(e).__name__}: {e}")
 
-print("\n=== B. SYNOP cloud base (WMO block 26 = LV/EE/LT) ===")
 end = dt.datetime.now(dt.timezone.utc).replace(minute=0, second=0, microsecond=0)
-beg = end - dt.timedelta(hours=6)
+beg = end - dt.timedelta(hours=12)
 url = ("https://www.ogimet.com/cgi-bin/getsynop?block=26"
        f"&begin={beg:%Y%m%d%H%M}&end={end:%Y%m%d%H%M}")
-try:
-    txt = get(url, timeout=180)
-except Exception as e:
-    print(f"  ogimet failed: {type(e).__name__}: {e}")
-    sys.exit(0)
-
-seen, withh = {}, {}
-for line in txt.splitlines():
-    parts = line.split(",")
-    if len(parts) < 7:
+rep: dict = {}
+for line in get(url).decode("utf-8", "replace").splitlines():
+    p = line.split(",")
+    if len(p) < 7 or "AAXX" not in p[6]:
         continue
-    sid, report = parts[0].strip(), parts[6].strip()
-    if "AAXX" not in report:
-        continue
-    seen[sid] = seen.get(sid, 0) + 1
-    m = re.search(re.escape(sid) + r"\s+(\d{5}|\d{2}\d/\d{2}|[\d/]{5})", report)
+    sid, text = p[0].strip(), p[6].strip()
+    m = re.search(re.escape(sid) + r"\s+([\d/]{5})", text)
     if not m:
         continue
-    grp = m.group(1)
-    h = grp[2] if len(grp) == 5 else "/"
+    h = m.group(1)[2]
     if h in H_BAND:
-        withh.setdefault(sid, []).append(h)
+        rep.setdefault(sid, []).append((f"{p[3]}/{p[4]}:00", h))
 
-print(f"  {len(seen)} block-26 stations reported in the last 6 h; "
-      f"{len(withh)} carry a cloud-base digit")
-low = 0
-for sid in sorted(withh):
-    hs = withh[sid]
-    last = hs[-1]
-    if last in "012345":
-        low += 1
-    print(f"  {sid}  n={len(hs):2d}  latest h={last} -> {H_BAND[last]}")
-print(f"\n  {low} station(s) currently reporting a base below 1000 m")
+print(f"\nSYNOP: {len(rep)} block-26 stations with a cloud-base digit "
+      f"in the last 12 h\n")
+near = []
+for sid, vals in rep.items():
+    if sid in meta:
+        name, ctry, la, lo = meta[sid]
+        near.append((km(la, lo), km(la, lo, *MADONA), sid, name, ctry, vals))
+near.sort()
+print(f"{'km Limb':>8} {'km Mad':>7}  {'WMO':6s} {'station':22s} {'n':>3}  today")
+for d, dm, sid, name, ctry, vals in near[:16]:
+    last = vals[-1][1]
+    print(f"{d:8.0f} {dm:7.0f}  {sid:6s} {name[:22]:22s} {len(vals):3d}  "
+          f"h={last} ({H_BAND[last]} m)")
+if not near:
+    print("  (no WMO ids matched the coordinate list)")
