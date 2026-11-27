@@ -55,7 +55,9 @@ try:
             continue
         if la == 0 and lo == 0:
             continue
-        meta[usaf] = (r.get("STATION NAME", "").strip(), ctry, la, lo)
+        # ISD writes the WMO id zero-padded to six ("026422"); OGIMET
+        # reports five ("26422"). Key on the last five so they meet.
+        meta[usaf[-5:]] = (r.get("STATION NAME", "").strip(), ctry, la, lo)
     print(f"ISD history: {len(meta)} LV/EE/LT stations with coordinates")
 except Exception as e:
     print(f"isd-history failed: {type(e).__name__}: {e}")
