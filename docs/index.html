@@ -3195,7 +3195,7 @@ async function initMapsViewer(){
     if(i>=0 && (i!==MV.idx || MV.q)) mapShow(i, 0);
   };
   const diag=[
-    "page v153",
+    "page v154",
     "points: "+POINTS.length,
     "fused: "+(MV.loaded.fused?`${MV.loaded.fused.hours.length}h (run ${MV.loaded.fused.run})`:"—"),
     "meps: "+(MV.loaded.meps?`${MV.loaded.meps.hours.length}h (run ${MV.loaded.meps.run})`:"—"),
@@ -3291,8 +3291,23 @@ async function load(){
       // and use them only where the database has nothing. Those hours are a
       // current-run hindcast, not what we knew at the time, so they fill the
       // picture without ever overwriting real archived rows.
-      const pastDays = Math.ceil((now - weekStart.getTime())/86400e3);
-      const fcDays   = Math.ceil((wEnd.getTime() - now)/86400e3);
+      // Open-Meteo counts past_days/forecast_days in whole UTC calendar days
+      // — the request sets timezone=UTC — but these week edges are Riga-local,
+      // two hours ahead of UTC in winter. Subtracting timestamps and rounding
+      // up therefore gets the FORWARD count a day short whenever the local day
+      // has rolled over and the UTC one has not.
+      //
+      // At 01:54 Riga on Sunday 29.11.2026 that asked for forecast_days=1,
+      // which with timezone=UTC ends at 28.11 23:00 UTC — 0.9 h BEFORE "now".
+      // Not one forward hour came back, the live layer had nothing to add, and
+      // Sunday drew completely blank while the models held 71 h of forecast.
+      //
+      // Count calendar days on the same UTC grid the API uses instead. The
+      // past side was already over-fetching by a day, which is harmless; the
+      // forward side was under-fetching by one, which was not.
+      const utcDay = ms => Math.floor(ms/86400e3);
+      const pastDays = Math.max(2, utcDay(now) - utcDay(weekStart.getTime()));
+      const fcDays   = Math.max(1, utcDay(wEnd.getTime()-1) - utcDay(now) + 1);
       try{
         const all = await openMeteoCached(pt.lat, pt.lon, pastDays, fcDays);
         const inWeek = e=>{const t=Date.parse(e.t);
@@ -3305,7 +3320,11 @@ async function load(){
           FC=FC.filter(e=>Date.parse(e.t)<cutoff).concat(gapFill, live);
           liveSource = gapFill.length ? "db+live+hindcast" : "db+live";
         }
-      }catch(_){/* live layer is best-effort; DB rows still render */}
+      }catch(e){
+        // Best-effort, but not silent: this swallowing is why a missing
+        // forward half looked like a data gap rather than a failed fetch.
+        console.warn("live Open-Meteo layer failed:", e && e.message || e);
+      }
     }
     fuse(); render(); renderTable(); setMapAxis();
     const runs={};
