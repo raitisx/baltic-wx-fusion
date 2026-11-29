@@ -2169,6 +2169,19 @@ function render(){
     window.addEventListener("pointerup",dragUp);
     window.addEventListener("pointercancel",dragCancel);
   });
+  // The ceiling a METAR airport actually reported, beside the models' one.
+  // Only a METAR site has cb_ceiling observations, so other points get no row.
+  // A report that exists (any parameter) but carries no ceiling means no
+  // BKN/OVC layer was reported; an hour with no report at all gets no row.
+  const metarCeilRow=ts=>{
+    if(!(obsIdx.cb_ceiling||[]).length) return [];
+    const inHour=o=>o.ts>=ts && o.ts<ts+3600e3;
+    const cb=obsIdx.cb_ceiling.filter(inHour).sort((a,b)=>a.ts-b.ts);
+    if(cb.length) return [["--threshold","actual ceiling (METAR)",
+      cb.map(o=>`${fmtHM.format(new Date(o.ts))} · ${Math.round(o.v)} m / ${Math.round(o.v/0.3048/100)*100} ft`)]];
+    const reported=(obsIdx.t2m||[]).concat(obsIdx.vis||[]).some(inHour);
+    return reported ? [["--threshold","actual ceiling (METAR)","none (no BKN / OVC)"]] : [];
+  };
   const lidTop=panelTop["lidar"], lidBot=lidTop+panel("lidar").h;
   hit.addEventListener("pointermove",ev=>{
     const r=seekFromX(ev.clientX);   // drag itself is handled by the document listeners above
@@ -2211,6 +2224,7 @@ function render(){
         + (wzLevel()>10 ? " (from the 10 m gust)"
                         : (r.wg10m_sd!=null?` ±${f(r.wg10m_sd)}`:""))],
       ["--cloud","ceiling",(r.cb!=null?Math.round(r.cb)+" m":"none <1 km")+(r.cb_sd!=null?` ±${Math.round(r.cb_sd)}`:"")+(r.cb_agree!=null?` · ${Math.round(r.cb_agree*100)}% of models`:"")],
+      ...metarCeilRow(r.ts),
       ...(r.cb_top!=null?[["--cloud","cloud top",`${(r.cb_top/1000).toFixed(1)} km`+(r.cb_top_sd!=null?` ±${Math.round(r.cb_top_sd)}`:"")]]:[]),
       ["--cloud","cover L/M/H",`${Math.round(r.cc_low??0)}/${Math.round(r.cc_mid??0)}/${Math.round(r.cc_high??0)} %`],
       ...(r.dew?[[r.dew.frost?"--dewfrost":r.dew.wet?"--dewwet":"--dewdry",
