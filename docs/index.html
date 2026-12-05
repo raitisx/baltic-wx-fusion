@@ -417,13 +417,13 @@ function rigaMidnight(d){
   t.setUTCMinutes(0,0,0);
   return t;
 }
-// How far the week arrows reach: two whole weeks back and one whole week
-// forward, Monday to Sunday, counted from the week today falls in. Whole weeks
+// How far the week arrows reach: two weeks back and one week forward,
+// counted from the window centred on today. Whole weeks
 // because a half-drawn week is worse than no week — the day verdicts along the
 // top are per day and a truncated Sunday reads as a bad Sunday.
 const WEEKS_BACK=2, WEEKS_FWD=1;
 function weekRange(){
-  const cur=weekMonday(new Date());
+  const cur=weekStartFor(new Date());
   return [new Date(cur.getTime()-WEEKS_BACK*7*86400e3),
           new Date(cur.getTime()+WEEKS_FWD*7*86400e3)];
 }
@@ -448,12 +448,12 @@ function goDay(delta){
             if(w.getTime()===weekStart.getTime()) return; weekStart=w; zoomDay=0; load(); return; }
   zoomDay=nd; render(); if(typeof syncMapZoom==="function") syncMapZoom();
 }
-function todayIndex(){   // 0=Mon..6=Sun within the current week
+function todayIndex(){   // 0..6 within the current window (3 = today when centred)
   return Math.max(0, Math.min(6, Math.floor((Date.now()-weekStart.getTime())/86400e3)));
 }
 // "today": jump to this week; in day view, land on today's day, not the week.
 function goToday(){
-  weekStart=weekMonday(new Date());
+  weekStart=weekStartFor(new Date());
   if(zoomDay!=null) zoomDay=todayIndex();
   load();
 }
@@ -468,13 +468,11 @@ function syncWeekButtons(){
   if(n){ n.textContent = day ? "next day ▶" : "next week ▶";
          n.disabled = day ? (atHi && zoomDay>=6) : atHi; }
 }
-function weekMonday(d){
-  let t = rigaMidnight(d);
-  for(let i=0;i<7;i++){
-    if(fmtWd.format(new Date(t.getTime()+12*3600e3))==="Mon") return t;
-    t = new Date(t.getTime()-86400e3);
-  }
-  return t;
+// The 7-day window is centred on the day it is opened for: three days before,
+// the day itself in the middle, three after (owner 05.12 "center today in the
+// middle in week view"). Riga midnight three days back.
+function weekStartFor(d){
+  return rigaMidnight(new Date(d.getTime()-3*86400e3));
 }
 function wmean(vals, ws){
   let sv=0, sw=0;
@@ -548,7 +546,7 @@ function placeMapMarkers(){
   }
 }
 let liveSource=null;
-let weekStart = null;   // Date, Riga Monday 00:00
+let weekStart = null;   // Date, Riga 00:00 of the window's first day
 
 // URL contract: ?lat=..&lon=..&name=..&cb=650&wg=10 | ?point=EVRA | &week=YYYY-MM-DD
 const QS = new URLSearchParams(location.search);
@@ -3389,8 +3387,8 @@ async function init(){
     }
     sel.value=String(v);
   }
-  weekStart = clampWeek(Q.week ? weekMonday(new Date(Q.week+"T12:00:00Z"))
-                                : weekMonday(new Date()));
+  weekStart = clampWeek(Q.week ? weekStartFor(new Date(Q.week+"T12:00:00Z"))
+                                : weekStartFor(new Date()));
   // Point selection: an explicit ?point/?lat wins, otherwise the point
   // remembered from last time (localStorage), otherwise Riga Intl.
   let saved=null;
