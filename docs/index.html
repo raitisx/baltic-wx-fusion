@@ -1763,6 +1763,37 @@ function render(){
     for(const o of (obsIdx.rh||[])) if(o.v!=null && vis(o.ts))
       svgEl("circle",{cx:xPos(o.ts),cy:yH(Math.max(0,Math.min(o.v,100))),r:2,
         fill:css("--humid"),stroke:"#fffdf4","stroke-width":0.8},svg);
+    // Daylight: a double arrow from sunrise to sunset at the selected point,
+    // with the day length over it. Mid-panel,
+    // between the humidity line near the top and the rain bars at the bottom.
+    if(lidarLL){
+      const HR=3600e3, el=t=>solarElev(t, lidarLL.lat, lidarLL.lon);
+      const cross=(t0,t1,up)=>{
+        for(let t=t0;t<t1;t+=HR){ const a=el(t), b=el(t+HR);
+          if(up ? (a<=0&&b>0) : (a>0&&b<=0)) return t+a/(a-b)*HR; }
+        return null;
+      };
+      const ya=top+p.h*0.42, col=css("--sun")||"#b7791f";
+      for(const d of DAYS){
+        const ts0=FUSED[0].ts + d*86400e3;
+        const rise=cross(ts0, ts0+86400e3, true), set=cross(rise??ts0, ts0+86400e3, false);
+        if(rise==null || set==null) continue;
+        const xa=xPos(rise), xb=xPos(set), len=Math.round((set-rise)/60e3);
+        if(xb-xa<12) continue;
+        const g=svgEl("g",{"pointer-events":"none"},svg);
+        const ah=Math.min(5,(xb-xa)/4);
+        svgEl("path",{d:`M${xa} ${ya} L${xb} ${ya} M${xa+ah} ${ya-ah*0.8} L${xa} ${ya} L${xa+ah} ${ya+ah*0.8}`
+          +` M${xb-ah} ${ya-ah*0.8} L${xb} ${ya} L${xb-ah} ${ya+ah*0.8}`,
+          fill:"none",stroke:col,"stroke-width":1.6,"stroke-linecap":"round","stroke-linejoin":"round"},g);
+        const lbl=(xPos(ts0+86400e3)-xPos(ts0))>110 && !MOB ?`${Math.floor(len/60)} h ${String(len%60).padStart(2,"0")} min`
+                             : `${Math.floor(len/60)}:${String(len%60).padStart(2,"0")}`;
+        const tx=svgEl("text",{x:(xa+xb)/2,y:ya-4,"font-size":MOB?"14":"11","text-anchor":"middle",fill:col,
+          style:"paint-order:stroke;stroke:var(--panel);stroke-width:3;stroke-linejoin:round"},g);
+        tx.textContent=lbl;
+        const tt=svgEl("title",{},g);
+        tt.textContent=`daylight ${lbl} · sunrise ${fmtHM.format(new Date(rise))} · sunset ${fmtHM.format(new Date(set))}`;
+      }
+    }
   }
 
   // gusts / wind
